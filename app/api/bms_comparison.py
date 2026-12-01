@@ -4,7 +4,7 @@
     GET /api/bms-sensor/comparisons[?vehicle_number=...]   BMS vs Sensor comparison, newest first, plus a "summary"
                                                            object with the KPI numbers of the dashboard
 
-The tenant always comes from get_tenant_id (X-Tenant-ID header, same as the tyre-maintenance API) and every query is
+The tenant always comes from get_tenant_id (the tenant_id claim of the JWT) and every query is
 filtered by it, so one tenant can never read another tenant's rows.
 """
 from __future__ import annotations
@@ -16,6 +16,7 @@ from typing import Any, Dict, Optional
 
 import os
 
+from app.core.tenant import get_tenant_id
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 
 from app.services.bms_snapshot import SEAT_COUNT      # 60 = seats A1..A60 of the sensor = bus capacity
@@ -30,21 +31,6 @@ _ESTIMATE_NOTE = (
     "sensor_in and sensor_out are ESTIMATES from seat occupancy transitions, not exact passenger boarding/alighting "
     "(a passenger changing seats counts as one In and one Out). sensor_total (occupied seats) is the primary comparison."
 )
-
-
-def get_tenant_id(x_tenant_id: Optional[int] = Header(None, alias="X-Tenant-ID")) -> int:
-    """X-Tenant-ID is OPTIONAL for the BMS APIs. When the header is missing the default tenant is used:
-    BMS_DEFAULT_TENANT_ID, else DEV_TENANT_ID (already used by the dev login), else 1.
-    (The shared dependency in app/core/tenant.py is left untouched for the existing APIs.)"""
-    if x_tenant_id is None:
-        raw = (os.getenv("BMS_DEFAULT_TENANT_ID") or os.getenv("DEV_TENANT_ID") or "1").strip()
-        try:
-            x_tenant_id = int(raw)
-        except ValueError:
-            x_tenant_id = 1
-    if x_tenant_id <= 0:
-        raise HTTPException(status_code=400, detail="Invalid tenant ID.")
-    return x_tenant_id
 
 
 def get_bms_repository():

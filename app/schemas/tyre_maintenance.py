@@ -40,10 +40,22 @@ class UpdateTyreLimitRequest(BaseModel):
     )
 
 
+class CreateTyreMaintenanceRequest(BaseModel):
+    tyre_life_limit_km: Decimal = Field(
+        ...,
+        gt=0,
+        description="Tyre lifespan in kilometres; saved on dbo.vehicles."
+    )
+    current_date: datetime = Field(
+        ...,
+        description="Current date/time; stored as last_tyre_change_date."
+    )
+
+
 class TyreChangeCompleteRequest(BaseModel):
     replacement_date: Optional[datetime] = Field(
         default=None,
-        description="Actual tyre replacement date. If omitted, server UTC time is used."
+        description="Actual tyre replacement date. If omitted, server IST (Indian Standard Time) is used."
     )
 
 

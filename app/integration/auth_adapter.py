@@ -11,7 +11,9 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Optional
 
-from fastapi import Request
+from fastapi import Depends
+
+from app.core.security import AuthPrincipal, get_principal
 
 from app.services.errors import MaintenanceError
 
@@ -30,6 +32,8 @@ _ROLE_ALIASES = {
     "fleetowner": Role.FLEET_OWNER,
     "owner": Role.FLEET_OWNER,
     "driver": Role.DRIVER,
+    # Role codes issued by the FleetManagement (Java) service. A tenant's ADMIN / MANAGER run the fleet.
+    "manager": Role.FLEET_OWNER,
 }
 
 
@@ -78,12 +82,21 @@ def map_user(raw: Any) -> CurrentUser:
     )
 
 
-def get_current_user(request: Request) -> CurrentUser:
-    """Default: read the user your auth middleware placed on ``request.state.user``.
+def get_current_user(principal: AuthPrincipal = Depends(get_principal)) -> CurrentUser:
+    """The caller, built from the validated JWT. tenant_id comes from the token (``tid``), never from the request.
 
-    Replace with your own dependency if your project authenticates differently, e.g.:
-
-        def get_current_user(user = Depends(existing_get_current_user)) -> CurrentUser:
-            return map_user(user)
+    The Safe-Fare Admin (token without ``tid``) is an admin who works in the tenant named by X-Tenant-Id.
+    A tenant's own ADMIN is treated as its fleet owner.
     """
-    return map_user(getattr(request.state, "user", None))
+    if principal.is_platform:
+        role = Role.ADMIN
+    else:
+        role = normalise_role(principal.role)
+        if role == Role.ADMIN:
+            role = Role.FLEET_OWNER
+    return CurrentUser(
+        user_id=principal.user_id,
+        role=role,
+        tenant_id=principal.tenant_id,
+        authorized_tenant_ids=(principal.tenant_id,) if role == Role.ADMIN else None,
+    )

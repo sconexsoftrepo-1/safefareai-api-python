@@ -231,17 +231,14 @@ class VehicleMaintenanceService:
         return self.view(record)
 
     # =====================================================================
-    # Driver identity: the driver enters their own driver_id (= users.id = vehicles.driver_id)
+    # Driver identity: the logged-in driver (JWT sub = users.id = vehicles.driver_id)
     # =====================================================================
-    def _driver_tenant(self, driver_id, vehicle_number: str) -> Any:
-        """The tenant of this vehicle, but only if ``driver_id`` is the driver assigned to it in vehicles.driver_id."""
-        tenants = self._directory.tenants_of_driver_vehicle(driver_id, vehicle_number)
-        if not tenants:
-            raise MaintenanceError(403, "This vehicle is not assigned to that driver_id")
-        if len(tenants) > 1:
-            raise MaintenanceError(409, "This vehicle number exists in more than one tenant, so it cannot be "
-                                        "identified from the driver_id alone")
-        return tenants[0]
+    def _driver_context(self, user: CurrentUser, vehicle_number: str):
+        """The logged-in driver acting on one of their own vehicles: (tenant_id from the JWT, driver id)."""
+        self._require_role(user, DRIVER_ONLY, "complete or postpone maintenance (Driver only)")
+        tenant = self._own_tenant(user)
+        self._check_vehicle_access(user, tenant, vehicle_number)
+        return tenant, user.user_id
 
     @staticmethod
     def _driver_label(driver_id) -> str:
@@ -268,12 +265,24 @@ class VehicleMaintenanceService:
     # =====================================================================
     # Alerts stored for the driver (vehicle_maintenance_alerts)
     # =====================================================================
-    def list_alerts(self, user: Optional[CurrentUser], vehicle_number: str) -> dict:
+    def list_alerts(self, user: CurrentUser, vehicle_number: Optional[str] = None) -> dict:
         """Latest ``LATEST_ALERTS`` (3) alerts of a vehicle, for its driver. Used the same way by the fleet owner
         and the driver: only the vehicle_number is sent; the driver comes from vehicles.driver_id."""
         if self._alerts is None:
             raise MaintenanceError(500, "Alerts storage is not configured")
-        vehicle_number = vehicle_number.strip()
+        vehicle_number = (vehicle_number or "").strip()
+        if not vehicle_number:
+            # No vehicle given: only a driver can be resolved (from the token) -> their latest alerts, any vehicle.
+            if user is None or user.role != Role.DRIVER:
+                raise MaintenanceError(400, "vehicle_number is required")
+            rows, total = self._alerts.list_for_user(user.user_id, 0, LATEST_ALERTS)
+            return {
+                "vehicle_number": None,
+                "driver_id": user.user_id,
+                "driver_name": None,
+                "items": [self._alert_view(r) for r in rows],
+                "total_alerts": total,
+            }
         if user is None or (user.role == Role.ADMIN and user.authorized_tenant_ids is None):
             allowed = None
         elif user.role == Role.ADMIN:
@@ -307,7 +316,7 @@ class VehicleMaintenanceService:
     # =====================================================================
     # API 2 / 3 / 8: reads
     # =====================================================================
-    def list(self, user: Optional[CurrentUser], filters: ListFilters, page: int, page_size: int) -> dict:
+    def list(self, user: CurrentUser, filters: ListFilters, page: int, page_size: int) -> dict:
         user = self._manager(user, "list all maintenance schedules (Fleet Owner / Admin only)")
         if filters.status and filters.status not in STATUSES:
             raise MaintenanceError(400, f"status must be one of {', '.join(STATUSES)}")
@@ -325,28 +334,24 @@ class VehicleMaintenanceService:
                            "total_pages": (total + page_size - 1) // page_size},
         }
 
-    def get(self, user: Optional[CurrentUser], vehicle_number: str, driver_id: Optional[int] = None) -> dict:
-        """Fleet Owner / Admin: by login. Driver: enters their own driver_id (only their own vehicle)."""
+    def get(self, user: CurrentUser, vehicle_number: str) -> dict:
+        """Fleet Owner / Admin: any vehicle in their tenant. Driver: only a vehicle assigned to them."""
         vehicle_number = vehicle_number.strip()
-        if driver_id is not None:
-            tenant = self._driver_tenant(driver_id, vehicle_number)
-        else:
-            user = self._manager(user, "view this schedule without a driver_id (Fleet Owner / Admin only)")
-            with self._repo.unit_of_work() as s:
-                tenant = self._tenant_for_vehicle(s, user, vehicle_number)
         with self._repo.unit_of_work() as s:
+            tenant = self._tenant_for_vehicle(s, user, vehicle_number)
+            self._check_vehicle_access(user, tenant, vehicle_number)
             record = self._load(s, tenant, vehicle_number)
         return self.view(record)
 
     # =====================================================================
     # API 5: postpone  (stores the new date separately; the expected date is kept)
     # =====================================================================
-    def postpone(self, vehicle_number: str, body: PostponeRequest) -> dict:
-        """Driver only: the driver enters their own driver_id, which must be the vehicle's driver."""
+    def postpone(self, user: CurrentUser, vehicle_number: str, body: PostponeRequest) -> dict:
+        """Driver only: tenant and driver come from the JWT; the vehicle must be assigned to the driver."""
         if not self._driver_can_postpone:
             raise MaintenanceError(403, "Drivers are not permitted to postpone maintenance")
         vehicle_number = vehicle_number.strip()
-        tenant = self._driver_tenant(body.driver_id, vehicle_number)
+        tenant, driver_id = self._driver_context(user, vehicle_number)
         new_date = body.postponed_date
         reason = self._reason(body.reason)
         today = self._today()
@@ -367,24 +372,24 @@ class VehicleMaintenanceService:
             updated = self._write(s, current, {
                 "postponed_date": new_date,
                 "postponed_reason": reason,
-                "postponed_by": str(body.driver_id),
+                "postponed_by": str(driver_id) if driver_id is not None else None,
                 "postponed_at": self._now(),
                 "status": compute_status(new_date, today),
             })
-        self._after_commit(updated, "postponed", old_due, self._driver_label(body.driver_id))
+        self._after_commit(updated, "postponed", old_due, self._driver_label(driver_id))
         return self.view(updated)
 
     # =====================================================================
     # API 6: complete
     # =====================================================================
-    def complete(self, vehicle_number: str, body: CompleteRequest) -> dict:
-        """Driver only (enters their own driver_id). previous = done_date; next expected = done_date + window."""
+    def complete(self, user: CurrentUser, vehicle_number: str, body: CompleteRequest) -> dict:
+        """Driver only (tenant and driver from the JWT). previous = done_date; next expected = done_date + window."""
         vehicle_number = vehicle_number.strip()
         done = body.done_date
         today = self._today()
         if done > today:
             raise MaintenanceError(400, "done_date cannot be in the future")
-        tenant = self._driver_tenant(body.driver_id, vehicle_number)
+        tenant, driver_id = self._driver_context(user, vehicle_number)
         with self._repo.unit_of_work() as s:
             # UPDLOCK serialises concurrent completions of the same vehicle.
             current = self._load(s, tenant, vehicle_number, for_update=True)
@@ -412,7 +417,7 @@ class VehicleMaintenanceService:
                 fields["reason"] = self._reason(body.reason)
             updated = self._write(s, current, fields)
         self._after_commit(updated, "completed", effective_due(
-            current.expected_vehicle_maintenance_date, current.postponed_date), self._driver_label(body.driver_id))
+            current.expected_vehicle_maintenance_date, current.postponed_date), self._driver_label(driver_id))
         result = self.view(updated)
         result["completed_cycle"] = {
             "done_date": done.isoformat(),

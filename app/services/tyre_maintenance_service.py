@@ -2,6 +2,7 @@ import logging
 import os
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from typing import Optional
 
 from app.models.tyre_maintenance import calculate_maintenance_status
 from app.repositories import tyre_maintenance_repository as repo
@@ -27,10 +28,19 @@ def _overdue_reminder_interval() -> timedelta:
     return timedelta(hours=hours)
 
 
+IST = timezone(timedelta(hours=5, minutes=30))  # India has no DST
+
+
+def _now_ist() -> datetime:
+    """Current Indian Standard Time as a naive datetime (SQL Server DATETIME2)."""
+    return datetime.now(IST).replace(tzinfo=None)
+
+
 def _to_sql_datetime(value: datetime) -> datetime:
-    """Convert timezone-aware datetime to naive UTC for SQL Server DATETIME2."""
+    """Convert to naive Indian Standard Time for SQL Server DATETIME2.
+    A naive input is assumed to already be IST."""
     if value.tzinfo is not None:
-        return value.astimezone(timezone.utc).replace(tzinfo=None)
+        return value.astimezone(IST).replace(tzinfo=None)
     return value
 
 
@@ -171,7 +181,7 @@ def register_existing_tyre(
 
     installation_date = _to_sql_datetime(installation_date)
 
-    if installation_date > datetime.now(timezone.utc).replace(tzinfo=None):
+    if installation_date > _now_ist():
         raise ValueError(
             "Tyre installation date cannot be in the future."
         )
@@ -248,6 +258,72 @@ def register_existing_tyre_by_vehicle(
     )
 
 
+def create_tyre_maintenance_by_vehicle(
+    vehicle_number: str,
+    tyre_life_limit_km: Decimal,
+    current_date: datetime,
+    tenant_id: Optional[int] = None,
+):
+    """
+    Create the first tyre maintenance record for a new vehicle.
+    When tenant_id (from the JWT) is given only that tenant's vehicle is used. device_id is read from dbo.vehicles.
+    If a record already exists it is left untouched.
+    """
+
+    if not vehicle_number or not vehicle_number.strip():
+        raise ValueError("Vehicle number is required.")
+
+    if tyre_life_limit_km is None or tyre_life_limit_km <= 0:
+        raise ValueError("tyre_life_limit_km must be greater than zero.")
+
+    if current_date is None:
+        raise ValueError("Current date is required.")
+
+    if tenant_id is not None:
+        vehicle = repo.get_vehicle_by_number(tenant_id, vehicle_number)
+    else:
+        vehicle = repo.get_vehicle_by_number_only(vehicle_number)
+
+    if not vehicle:
+        raise ValueError(f"Vehicle {vehicle_number} not found.")
+
+    tenant_id = vehicle["tenant_id"]
+    device_id = vehicle["device_id"]  # may be None; not required here
+
+    now = _to_sql_datetime(current_date)
+
+    created = repo.create_initial_maintenance(
+        vehicle_id=vehicle["vehicle_id"],
+        tenant_id=tenant_id,
+        device_id=device_id,
+        vehicle_number=vehicle["vehicle_number"],
+        tyre_life_limit_km=tyre_life_limit_km,
+        last_tyre_change_date=now,
+    )
+
+    if not created:
+        return {
+            "created": False,
+            "message": "Tyre maintenance already exists for this vehicle. Nothing was changed.",
+            "tenant_id": tenant_id,
+            "device_id": device_id,
+            "vehicle_number": vehicle["vehicle_number"],
+        }
+
+    return {
+        "created": True,
+        "message": "Tyre maintenance created successfully.",
+        "tenant_id": tenant_id,
+        "device_id": device_id,
+        "vehicle_number": vehicle["vehicle_number"],
+        "tyre_life_limit_km": tyre_life_limit_km,
+        "tyre_change_odometer_km": Decimal("0"),
+        "current_distance_km": Decimal("0"),
+        "maintenance_status": "NORMAL",
+        "last_tyre_change_date": now,
+    }
+
+
 def complete_tyre_replacement(
     tenant_id: int,
     device_id: int,
@@ -285,7 +361,7 @@ def complete_tyre_replacement(
     )
 
     if replacement_date is None:
-        replacement_date = datetime.now(timezone.utc)
+        replacement_date = _now_ist()
 
     sql_replacement_date = _to_sql_datetime(
         replacement_date
@@ -355,7 +431,7 @@ def check_and_create_alert(result: dict):
         pass  # new threshold crossed
     elif level == OVERDUE_LEVEL and last_level == OVERDUE_LEVEL:
         last_time = repo.get_last_alert_time(tenant_id, device_id, OVERDUE_LEVEL)
-        now = datetime.now(timezone.utc).replace(tzinfo=None)
+        now = _now_ist()
         if last_time is not None and now - last_time < _overdue_reminder_interval():
             return None
         is_reminder = True

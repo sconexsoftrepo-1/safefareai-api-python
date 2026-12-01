@@ -1,7 +1,9 @@
 import logging
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
+
+from app.core.tenant import get_tenant_id
 
 from app.database.sensor_connection import get_db_connection
 from app.services.alert_grouping import DEFAULT_MAX_GAP_SECONDS, detect_alerts, summarise
@@ -16,7 +18,7 @@ router = APIRouter(
 
 @router.get("/alerts")
 def get_sensor_alerts(
-    tenant_id: Optional[int] = Query(default=None),
+    tenant_id: int = Depends(get_tenant_id),   # from the JWT, not a query parameter
     vehicle_number: Optional[str] = Query(default=None),
     sensor_sub_id: Optional[int] = Query(default=None, description="1=IR 2=ULT 3=SMK 4=ALC 5=PRS. Leave empty for all sensors."),
     from_time: Optional[str] = Query(default=None, description="Only readings from this time, e.g. 2026-11-10 00:00:00"),
@@ -39,9 +41,8 @@ def get_sensor_alerts(
 
     where = ["1=1"]
     params = []
-    if tenant_id is not None:
-        where.append("tenant_id = ?")
-        params.append(tenant_id)
+    where.append("tenant_id = ?")
+    params.append(tenant_id)
     if vehicle_number is not None:
         where.append("vehicle_number = ?")
         params.append(vehicle_number)

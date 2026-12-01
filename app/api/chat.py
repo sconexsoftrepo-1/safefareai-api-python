@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
+from app.core.security import AuthPrincipal, get_principal
 from app.database.connection import get_db
 from app.services.chat_service import chat_service
 import traceback
@@ -49,12 +50,13 @@ class MessageResponse(BaseModel):
 async def send_message(
     request: ChatRequest,
     db: Session = Depends(get_db),
+    principal: AuthPrincipal = Depends(get_principal),
 ):
     try:
         result = await chat_service.send_message(
             db=db,
-            user_id=1,
-            tenant_id=1,
+            user_id=principal.user_id,
+            tenant_id=principal.tenant_id,
             message=request.message,
             conversation_uuid=request.conversation_uuid,
         )

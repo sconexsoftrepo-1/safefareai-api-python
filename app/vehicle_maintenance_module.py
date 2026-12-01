@@ -53,10 +53,10 @@ def setup_vehicle_maintenance(
     directory = directory or SqlMaintenanceDirectory(db, s.db_schema, s.vehicles_table)
 
     def today():
-        return today_in(s.app_timezone)
+        return today_in("Asia/Kolkata")
 
     def now():
-        return now_for_db(s.app_timezone, s.db_timestamps_utc)
+        return now_for_db("Asia/Kolkata", False)
 
     # Every alert that is sent is saved in vehicle_maintenance_alerts (and still logged / passed to `sender`).
     alerts = SqlServerAlertStore(db, s.db_schema)
@@ -72,7 +72,7 @@ def setup_vehicle_maintenance(
         window_for_tenant=lambda tenant_id: s.tenant_windows.get(str(tenant_id), s.default_window_days),
         alerts=alerts,
     )
-    scheduler = MaintenanceScheduler(repo, notifications, today, now, s.app_timezone, s.scheduler_run_at)
+    scheduler = MaintenanceScheduler(repo, notifications, today, now, "Asia/Kolkata", s.scheduler_run_at)
     app.state.vehicle_maintenance_service = service
     app.state.vehicle_maintenance_scheduler = scheduler
     if include_router and not any(getattr(r, "path", "").startswith(router.prefix) for r in app.routes):

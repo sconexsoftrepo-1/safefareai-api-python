@@ -156,7 +156,7 @@ class MaintenanceNotificationService:
         out: list[Recipient] = []
         fetchers = [lambda: self._directory.driver_recipients(record.tenant_id, record.vehicle_number)]
         if include_owner:
-            fetchers.insert(0, lambda: self._directory.fleet_owner_recipients(record.tenant_id))
+            fetchers.insert(0, lambda: self._directory.fleet_owner_recipients(record.tenant_id, record.vehicle_number))
         for fetch in fetchers:
             try:
                 out.extend(fetch())

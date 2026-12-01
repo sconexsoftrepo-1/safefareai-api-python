@@ -63,6 +63,41 @@ def get_vehicle_by_number(tenant_id: int, vehicle_number: str):
         conn.close()
 
 
+def get_vehicle_by_number_only(vehicle_number: str):
+    """Find a vehicle using vehicle_number alone (tenant comes from the row)."""
+    conn = get_db_connection()
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            f"""
+            SELECT TOP 2
+                id, tenant_id, device_id, vehicle_number, tyre_life_limit_km
+            FROM {VEHICLES_TABLE}
+            WHERE vehicle_number = ?
+            """,
+            vehicle_number.strip(),
+        )
+        rows = cursor.fetchall()
+
+        if not rows:
+            return None
+        if len(rows) > 1:
+            raise ValueError(
+                "Multiple vehicles share this vehicle number."
+            )
+
+        row = rows[0]
+        return {
+            "vehicle_id": row[0],
+            "tenant_id": row[1],
+            "device_id": row[2],
+            "vehicle_number": row[3],
+            "tyre_life_limit_km": _dec(row[4]),
+        }
+    finally:
+        conn.close()
+
+
 def get_vehicle_by_device(tenant_id: int, device_id: int):
     """Find a vehicle using tenant_id + device_id."""
     conn = get_db_connection()
@@ -221,7 +256,7 @@ def update_maintenance_distance(
             UPDATE {MAINTENANCE_TABLE}
             SET current_distance_km = ?,
                 maintenance_status = ?,
-                updated_at = SYSUTCDATETIME()
+                updated_at = CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'India Standard Time' AS datetime2)
             WHERE tenant_id = ?
               AND device_id = ?
             """,
@@ -275,7 +310,7 @@ def register_existing_tyre(
             SELECT
                 ?, ?, ?,
                 COALESCE(SUM(distance_km), 0), 0,
-                ?, SYSUTCDATETIME(), SYSUTCDATETIME()
+                ?, CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'India Standard Time' AS datetime2), CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'India Standard Time' AS datetime2)
             FROM {TRIPS_TABLE}
             WHERE tenant_id = ?
               AND device_id = ?
@@ -290,6 +325,74 @@ def register_existing_tyre(
             installation_date,
         )
         conn.commit()
+    finally:
+        conn.close()
+
+
+def create_initial_maintenance(
+    vehicle_id: int,
+    tenant_id: int,
+    device_id: int | None,
+    vehicle_number: str,
+    tyre_life_limit_km: Decimal,
+    last_tyre_change_date: datetime,
+) -> bool:
+    """
+    Create the first maintenance record for a new vehicle (all counters 0)
+    and store tyre_life_limit_km on dbo.vehicles, in one transaction.
+    Does not require a device: the vehicle is identified by vehicle_number.
+
+    Returns False (and changes nothing) if a record already exists.
+    """
+    conn = get_db_connection()
+    try:
+        cursor = conn.cursor()
+
+        cursor.execute(
+            f"""
+            SELECT 1 FROM {MAINTENANCE_TABLE}
+            WHERE tenant_id = ?
+              AND (vehicle_number = ?
+                   OR (? IS NOT NULL AND device_id = ?))
+            """,
+            tenant_id,
+            vehicle_number,
+            device_id,
+            device_id,
+        )
+        if cursor.fetchone():
+            return False
+
+        cursor.execute(
+            f"""
+            INSERT INTO {MAINTENANCE_TABLE} (
+                tenant_id, device_id, vehicle_number, last_tyre_change_date,
+                tyre_change_odometer_km, current_distance_km,
+                maintenance_status, created_at, updated_at
+            )
+            VALUES (?, ?, ?, ?, 0, 0, 'NORMAL',
+                    CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'India Standard Time' AS datetime2),
+                    CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'India Standard Time' AS datetime2))
+            """,
+            tenant_id,
+            device_id,
+            vehicle_number,
+            last_tyre_change_date,
+        )
+        cursor.execute(
+            f"""
+            UPDATE {VEHICLES_TABLE}
+            SET tyre_life_limit_km = ?
+            WHERE id = ?
+            """,
+            tyre_life_limit_km,
+            vehicle_id,
+        )
+        conn.commit()
+        return True
+    except Exception:
+        conn.rollback()
+        raise
     finally:
         conn.close()
 
@@ -312,7 +415,7 @@ def complete_tyre_change(
                 maintenance_status = 'NORMAL',
                 last_tyre_change_date = ?,
                 last_limit_reminder_at = NULL,
-                updated_at = SYSUTCDATETIME()
+                updated_at = CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'India Standard Time' AS datetime2)
             WHERE tenant_id = ?
               AND device_id = ?
             """,
@@ -365,7 +468,7 @@ def get_last_alert_level(tenant_id: int, device_id: int) -> int:
 
 
 def get_last_alert_time(tenant_id: int, device_id: int, alert_level: int):
-    """Time (naive UTC) of the newest alert at this level, or None."""
+    """Time (naive IST) of the newest alert at this level, or None."""
     conn = get_db_connection()
     try:
         cursor = conn.cursor()
@@ -411,9 +514,10 @@ def record_alert(
             INSERT INTO {ALERTS_TABLE} (
                 tenant_id, device_id, vehicle_number, alert_level,
                 maintenance_status, usage_percentage, current_distance_km,
-                limit_km, message, is_reminder, cycle_start
+                limit_km, message, is_reminder, cycle_start, created_at
             )
-            SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, m.last_tyre_change_date
+            SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, m.last_tyre_change_date,
+                   CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'India Standard Time' AS datetime2)
             FROM {MAINTENANCE_TABLE} m
             WHERE m.tenant_id = ? AND m.device_id = ?
             """,
@@ -433,8 +537,8 @@ def record_alert(
         cursor.execute(
             f"""
             UPDATE {MAINTENANCE_TABLE}
-            SET last_limit_reminder_at = SYSUTCDATETIME(),
-                updated_at = SYSUTCDATETIME()
+            SET last_limit_reminder_at = CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'India Standard Time' AS datetime2),
+                updated_at = CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'India Standard Time' AS datetime2)
             WHERE tenant_id = ? AND device_id = ?
             """,
             tenant_id,

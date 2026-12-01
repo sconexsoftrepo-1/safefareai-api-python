@@ -87,7 +87,6 @@ VM_MODULE_FILES = [
     "integration/auth_adapter.py",
     "integration/directory.py",
     "integration/notifier.py",
-    "integration/dev_auth.py",
     "utils/date_calculations.py",
     "core/vm_config.py",
     "core/vm_database.py",

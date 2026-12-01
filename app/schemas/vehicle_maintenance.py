@@ -53,7 +53,6 @@ class CreateMaintenanceRequest(_Body):
 class PostponeRequest(_Body):
     """The date the driver says the maintenance will actually be completed. The expected date is never sent:
     it is always previous date + window, calculated by the server."""
-    driver_id: int = Field(gt=0, strict=True)        # the driver enters their own id (= vehicles.driver_id)
     postponed_date: date
     reason: str = Field(min_length=1, max_length=1000)          # a reason is required to postpone
 
@@ -62,7 +61,6 @@ class PostponeRequest(_Body):
 
 
 class CompleteRequest(_Body):
-    driver_id: int = Field(gt=0, strict=True)        # the driver enters their own id (= vehicles.driver_id)
     done_date: date
     reason: Optional[str] = Field(default=None, max_length=1000)
 

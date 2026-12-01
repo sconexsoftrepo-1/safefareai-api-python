@@ -5,11 +5,18 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from fastapi import Header
+
 from app.api.bms_comparison import bms_router, bms_sensor_router, get_bms_repository
+from app.core.tenant import get_tenant_id
 from tests.bms.harness import Harness
 from tests.bms.helpers import STOPS
 
 A1_12 = set(range(1, 13))
+
+
+def _tenant_from_header(x_tenant_id: int = Header(..., alias="X-Tenant-ID")) -> int:
+    return x_tenant_id
 
 
 @pytest.fixture
@@ -23,6 +30,8 @@ def ctx():
     app.include_router(bms_router)
     app.include_router(bms_sensor_router)
     app.dependency_overrides[get_bms_repository] = lambda: h.repo
+    # The real dependency reads the tenant from the JWT; tests stand in for it with the X-Tenant-ID header.
+    app.dependency_overrides[get_tenant_id] = _tenant_from_header
     return h, TestClient(app)
 
 
@@ -79,17 +88,6 @@ def test_tenant_isolation(ctx):
     assert stops["count"] == 5 and all(s["tenant_id"] == 2 for s in stops["items"])
     assert client.get("/api/bms/stops?vehicle_number=AP31Z0044", headers=other).json()["count"] == 0
     assert all(s["tenant_id"] == 1 for s in client.get("/api/bms/stops", headers=H1).json()["items"])
-
-
-def test_tenant_header_is_optional_and_validated_when_given(ctx, monkeypatch):
-    _, client = ctx
-    monkeypatch.delenv("DEV_TENANT_ID", raising=False)
-    monkeypatch.delenv("BMS_DEFAULT_TENANT_ID", raising=False)
-    assert client.get(COMP + VEH).json()["total"] == 2                       # no header -> default tenant 1
-    monkeypatch.setenv("BMS_DEFAULT_TENANT_ID", "2")
-    assert client.get(COMP + VEH).json()["total"] == 0                       # configured default tenant is used
-    assert client.get("/api/bms/stops").json()["count"] == 5
-    assert client.get(COMP + VEH, headers={"X-Tenant-ID": "0"}).status_code == 400
 
 
 def test_bms_stops_endpoint(ctx):

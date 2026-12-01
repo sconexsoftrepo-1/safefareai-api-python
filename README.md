@@ -74,9 +74,8 @@ No business logic was changed in either module. Only names that clashed were cha
 3. **Vehicle Maintenance env vars**: it used `DB_SERVER`, `DB_DATABASE`, ... which clash with the Iris `DB_*` settings
    (a different database). They are now `VM_DB_*` and `VM_APP_TIMEZONE`. All other `VM_*` names are unchanged.
    Tyre keeps `SQL_CONNECTION_STRING`, `TYRE_MAINTENANCE_CHECK_INTERVAL`, `TYRE_OVERDUE_REMINDER_INTERVAL_HOURS`.
-4. **Vehicle Maintenance dev login**: the "pretend logged-in user" that lived in its own `main.py` is now
-   `app/integration/dev_auth.py`, switched on by `DEV_TENANT_ID` in `.env` exactly as before.
-   **Remove `DEV_TENANT_ID` before deploying.**
+4. **Authentication**: every API validates the JWT issued by the FleetManagement service (`app/core/security.py`,
+   `FLEET_JWT_SECRET` / `FLEET_JWT_ISSUER`). `tenant_id` always comes from the token; there is no dev login.
 5. **`/` and `/health`** are the existing Iris/Sensor ones. Tyre's standalone `/health` (which also returned
    `"service": "SafeFare API"`) is not registered because the path was already taken.
 6. SQL scripts are in `migrations/`, the original Vehicle Maintenance docs in `docs/`, its tests in `tests/`.

@@ -5,11 +5,6 @@ from contextlib import asynccontextmanager
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi import FastAPI
 
-# --- Vehicle Maintenance dev login (must be installed BEFORE its router is imported) ---
-from app.integration.dev_auth import install_dev_auth
-
-install_dev_auth()
-
 # Iris AI (chat) routes
 from app.api.chat import router as chat_router
 
@@ -26,7 +21,6 @@ from app.workers.bms_comparison_worker import start_bms_comparison_worker
 
 # Alarm media migration (GPS TrackTech server -> AWS S3), background worker
 from app.workers.alarm_media_worker import start_alarm_media_worker
-from app.api.alarm_media import alarm_media_router
 
 # Tyre Maintenance routes + background scheduler
 from app.api.v1.endpoints.tyre_maintenance import router as tyre_maintenance_router
@@ -122,7 +116,7 @@ app = FastAPI(
     ),
     version="1.0.0",
     lifespan=lifespan,
-    root_path=os.getenv("ROOT_PATH", "/safe-fare-python"),
+    root_path=os.getenv("ROOT_PATH", ""),
     docs_url="/docs",
     openapi_url="/openapi.json",
 )
@@ -169,4 +163,3 @@ app.include_router(tyre_maintenance_router)      # /api/v1/tyre-maintenance/...
 app.include_router(vehicle_maintenance_router)   # /api/vehicle-maintenance/...
 app.include_router(bms_router)                   # /api/bms/...
 app.include_router(bms_sensor_router)            # /api/bms-sensor/...
-app.include_router(alarm_media_router)           # /api/alarm-media/urls (signed viewing links)

@@ -10,7 +10,7 @@
 3. Make the settings file:
    copy .env.example .env
    Fill in DB_SERVER, DB_DATABASE, DB_USERNAME, DB_PASSWORD
-   and DEV_TENANT_ID (a real tenant_id from your vehicles table).
+   and FLEET_JWT_SECRET (same value as the FleetManagement service).
    SQL Server on your own laptop -> also set DB_TRUST_SERVER_CERTIFICATE=yes
 
 4. (Optional) run check_schema.sql in SSMS to see your columns and pick a test vehicle.
